@@ -11,11 +11,56 @@ if [ -z "${UUID:-}" ]; then
 fi
 
 # --- Xray config: VLESS over XHTTP, loopback only ---
-# TLS is terminated by NexaCloud at the public HTTPS domain, so the
+# TLS is terminated by the platform at the public HTTPS domain, so the
 # container itself speaks plain HTTP on $PORT. XHTTP packet-up is
-# used instead of WebSocket: the platform edge (Cloudflare + Caddy)
-# let plain requests through to Xray but WebSocket upgrades hung
-# with no 101 response, while packet-up is ordinary HTTP POST/GET.
+# used instead of WebSocket: ordinary HTTP POST/GET passes edges that
+# hang WebSocket upgrades.
+#
+# Optional WireGuard exit (e.g. GetIP Taiwan pure-IPv6): set
+# WG_SECRET_KEY, WG_ADDRESS, WG_PEER_PUBLIC_KEY, WG_ENDPOINT.
+# IPv6 destinations go through WireGuard; IPv4-only destinations go
+# direct, since a pure-IPv6 tunnel cannot carry them.
+if [ -n "${WG_SECRET_KEY:-}" ]; then
+  WG_OUTBOUND=$(cat <<WGEOF
+,
+    {
+      "protocol": "wireguard",
+      "tag": "wg-exit",
+      "settings": {
+        "secretKey": "${WG_SECRET_KEY}",
+        "address": [ "${WG_ADDRESS}" ],
+        "peers": [
+          {
+            "publicKey": "${WG_PEER_PUBLIC_KEY}",
+            "endpoint": "${WG_ENDPOINT}",
+            "allowedIPs": [ "::/0" ],
+            "keepAlive": 25
+          }
+        ],
+        "mtu": 1280
+      }
+    }
+WGEOF
+)
+  ROUTING=$(cat <<RTEOF
+,
+  "dns": {
+    "servers": [ "2001:4860:4860::8888", "8.8.8.8" ],
+    "queryStrategy": "UseIP"
+  },
+  "routing": {
+    "domainStrategy": "IPOnDemand",
+    "rules": [
+      { "type": "field", "ip": [ "::/0" ], "outboundTag": "wg-exit" }
+    ]
+  }
+RTEOF
+)
+else
+  WG_OUTBOUND=""
+  ROUTING=""
+fi
+
 cat > /tmp/xray.json <<EOF
 {
   "log": { "loglevel": "warning" },
@@ -36,8 +81,8 @@ cat > /tmp/xray.json <<EOF
   ],
   "outbounds": [
     { "protocol": "freedom", "tag": "direct" },
-    { "protocol": "blackhole", "tag": "block" }
-  ]
+    { "protocol": "blackhole", "tag": "block" }${WG_OUTBOUND}
+  ]${ROUTING}
 }
 EOF
 
